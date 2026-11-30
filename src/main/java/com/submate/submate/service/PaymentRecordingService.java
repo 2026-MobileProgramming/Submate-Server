@@ -52,7 +52,8 @@ public class PaymentRecordingService {
         if ("PAID".equals(subscription.getPlanType())
                 && today.equals(subscription.getStartDate())
                 && !"CANCELED".equals(subscription.getStatus())
-                && (cancelDate == null || today.isBefore(cancelDate))) {
+                && (cancelDate == null || today.isBefore(cancelDate))
+                && !payments.existsBySubscriptionIdAndPaidDate(subscription.getId(), today)) {
             recordPayment(subscription, today);
         }
     }

@@ -263,6 +263,7 @@ public class SubscriptionService {
                 request.getPackageName()
         );
         subscription.changeStatus(status, cancelDate);
+        paymentRecordingService.recordFirstPaymentIfDue(subscription, today);
 
         // 7. 수정된 구독 반환
         return new SubscriptionResponse(subscription);

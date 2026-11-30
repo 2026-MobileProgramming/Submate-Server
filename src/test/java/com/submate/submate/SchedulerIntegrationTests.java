@@ -26,6 +26,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -70,6 +71,60 @@ class SchedulerIntegrationTests {
     }
 
     @Test
+    void changingBillingDateToTodayRecordsPaymentImmediately() throws Exception {
+        LocalDate today = today();
+        User user = createUser();
+        String authorization = authorization(user);
+        Long id = registerSubscription(user, today.plusDays(1), "ACTIVE");
+        payments(authorization, today, today).andExpect(jsonPath("$.length()").value(0));
+
+        updateSubscription(authorization, id, today, "ACTIVE", "")
+                .andExpect(jsonPath("$.startDate").value(today.toString()));
+
+        payments(authorization, today, today)
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].paidDate").value(today.toString()));
+    }
+
+    @Test
+    void reactivatingSubscriptionDueTodayRecordsPaymentImmediately() throws Exception {
+        LocalDate today = today();
+        User user = createUser();
+        String authorization = authorization(user);
+        LocalDate previousStart = today.minusYears(1);
+        Subscription canceled = new Subscription(user, categories.findById(1).orElseThrow(), null,
+                "Example", "PAID", "KRW", new BigDecimal("11990"), "YEARLY", today.getDayOfMonth(),
+                previousStart, null, null, null);
+        canceled.changeStatus("CANCELED", previousStart);
+        Long id = subscriptions.save(canceled).getId();
+        payments(authorization, today, today).andExpect(jsonPath("$.length()").value(0));
+
+        updateSubscription(authorization, id, today, "ACTIVE", "")
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.startDate").value(today.toString()));
+
+        payments(authorization, today, today)
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].paidDate").value(today.toString()));
+    }
+
+    @Test
+    void editingMemoOnRegistrationDayKeepsOnlyOnePayment() throws Exception {
+        LocalDate today = today();
+        User user = createUser();
+        String authorization = authorization(user);
+        Long id = registerSubscription(user, today, "ACTIVE");
+        payments(authorization, today, today).andExpect(jsonPath("$.length()").value(1));
+
+        updateSubscription(authorization, id, today, "ACTIVE", "Updated memo")
+                .andExpect(jsonPath("$.memo").value("Updated memo"));
+
+        payments(authorization, today, today)
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].paidDate").value(today.toString()));
+    }
+
+    @Test
     void startupRecoversPaymentsBeforeCancellationAndExpiresOnlyEndedTrials() throws Exception {
         LocalDate today = today();
         LocalDate previousPayment = today.minusYears(1);
@@ -97,6 +152,31 @@ class SchedulerIntegrationTests {
         payments(authorization(user), previousPayment, today)
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].paidDate").value(previousPayment.toString()));
+    }
+
+    private Long registerSubscription(User user, LocalDate billingDate, String subscriptionStatus) throws Exception {
+        mvc.perform(post("/api/subscriptions").header("Authorization", authorization(user))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(subscriptionBody(billingDate, subscriptionStatus, "")))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value(subscriptionStatus));
+        return subscriptions.findByUserId(user.getId()).get(0).getId();
+    }
+
+    private ResultActions updateSubscription(String authorization, Long id, LocalDate billingDate,
+                                             String subscriptionStatus, String memo) throws Exception {
+        return mvc.perform(put("/api/subscriptions/{id}", id).header("Authorization", authorization)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(subscriptionBody(billingDate, subscriptionStatus, memo)))
+                .andExpect(status().isOk());
+    }
+
+    private String subscriptionBody(LocalDate billingDate, String subscriptionStatus, String memo) {
+        return """
+                {"category":"OTT","serviceName":"Example","planType":"PAID","currency":"KRW",
+                 "amount":11990,"billingCycle":"YEARLY","paymentMonth":%d,"billingDay":%d,
+                 "status":"%s","memo":"%s"}
+                """.formatted(billingDate.getMonthValue(), billingDate.getDayOfMonth(), subscriptionStatus, memo);
     }
 
     private ResultActions payments(String authorization, LocalDate from, LocalDate to) throws Exception {
